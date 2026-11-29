@@ -1650,6 +1650,46 @@ async function startDiscussion(ev, cmd) {
   }
 }
 
+// 嘉宾也在原消息上给自己的表情：看到自己被请进一场进行中的讨论就加 OnIt，讨论结束后换成完成/失败表情。
+// 状态记在本机 state 文件里（不写共享讨论记录，避免几个进程同时改同一个文件），重启后不会重复加。
+const GUEST_ACK_FILE = path.join(STATE_DIR, 'discussion-guest-acks.json');
+let guestAcks = {};
+try { guestAcks = JSON.parse(fs.readFileSync(GUEST_ACK_FILE, 'utf8')) || {}; } catch { guestAcks = {}; }
+for (const v of Object.values(guestAcks)) if (v && v.pending) { delete v.pending; v.rid = v.rid || null; } // 上次加表情时被中断：结束时照样换成完成/失败表情
+function saveGuestAcks() {
+  try {
+    const cutoff = Date.now() - 2 * 86400000; // 两天前的条目清掉
+    for (const [k, v] of Object.entries(guestAcks)) if (!v || (v.at || 0) < cutoff) delete guestAcks[k];
+    fs.mkdirSync(STATE_DIR, { recursive: true });
+    const tmp = `${GUEST_ACK_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(guestAcks, null, 2), 'utf8');
+    fs.renameSync(tmp, GUEST_ACK_FILE);
+  } catch (e) { log('WARN', '保存嘉宾表情状态失败：', e && e.message || e); }
+}
+async function guestDiscussionAck(d) {
+  if (!d.ack || d.host === cfg.botName || !discussParticipants(d).includes(cfg.botName)) return;
+  const st = guestAcks[d.id];
+  try {
+    if (d.status === 'running') {
+      if (st) return; // 已经加过（或正在加）
+      guestAcks[d.id] = { pending: true, at: Date.now() };
+      saveGuestAcks();
+      const rid = await ackStart({ message_id: d.rootMessageId, chat_type: 'group' }).catch(() => null);
+      guestAcks[d.id] = { rid, at: Date.now() };
+      saveGuestAcks();
+    } else if (st && !st.pending && !st.final) {
+      st.final = true;
+      st.at = Date.now();
+      saveGuestAcks();
+      const ok = d.status === 'done';
+      await ackEnd({ message_id: d.rootMessageId }, st.rid, ok);
+      log('INFO', `讨论 ${d.id} 结束（${d.status}），嘉宾表情已换成 ${ok ? cfg.doneEmoji : cfg.failEmoji}`);
+    }
+  } catch (e) {
+    log('WARN', `讨论 ${d.id} 嘉宾表情更新失败：`, e && e.message || e);
+  }
+}
+
 // 讨论结束（done / error / stopped）后，把原消息上的 OnIt 换成完成或失败表情。
 // 只处理本机作为主持方、且由新版本发起（带 ack 标记）的讨论；ackFinal 写回记录，重启后也不会重复处理。
 const discussAckFinishing = new Set();
@@ -1807,6 +1847,7 @@ function pollDiscussions() {
     const file = path.join(DISCUSS_DIR, name);
     const d = readDiscussion(file);
     if (!d) continue;
+    if (d.ack && d.host !== cfg.botName) guestDiscussionAck(d); // 嘉宾自己的表情（不阻塞轮询）
     const ctl = discussBusy.get(d.id);
     if (ctl && d.status !== 'running') { ctl.stopped = true; if (ctl.child) killTree(ctl.child.pid); continue; }
     if (d.status !== 'running') {
