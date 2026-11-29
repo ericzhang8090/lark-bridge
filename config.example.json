@@ -51,6 +51,11 @@
   "discussionInThread": true,
   "discussionContextMessages": 30,
   "discussionTurnTimeoutMinutes": 5,
+  "discussionAttachmentLookback": 10,
+  "discussionAttachmentMinutes": 10,
+  "discussionDocMaxChars": 30000,
+  "discussionDocChunkChars": 6000,
+  "discussionSummaryTools": true,
 
   "mailDigest": {
     "enabled": false,
