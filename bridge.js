@@ -79,6 +79,7 @@ const DEFAULTS = {
   // 群聊讨论（两个机器人轮流发言）：两个实例填同一个 discussionDir，各自填对方的名字
   discussionDir: '', // 共享文件夹，放讨论记录；留空 = 不启用讨论
   discussionPeer: '', // 对方机器人的名字（对方 config 里的 botName）
+  discussionPeers: [], // 主持方有多个对手时用这个，代替 discussionPeer：["GiGi", {"name": "Codex", "aliases": ["x哥"]}]
   discussionPeerAliases: [], // 对方在飞书里的显示名（@ 时的名字），用来识别"同时 @ 了两个机器人"；不区分大小写、包含即可
   discussionHost: false, // 是否由本机器人主持（接收 /讨论 命令、先发言、做总结）；两个实例里只开一个
   discussionDefaultRounds: 3,
@@ -1188,8 +1189,8 @@ async function runCommand(cmd, ev) {
       '- `/new` 开启新会话（清空本聊天的上下文）',
       '- `/status` 查看运行状态',
       ...(DISCUSS_ENABLED ? [cfg.discussionHost
-        ? `- \`/讨论 3轮 话题\`（群里）让我和 ${cfg.discussionPeer} 围绕话题轮流发言，最后我来总结；/stop 可以随时结束`
-        : `- 群里 @${cfg.discussionPeer} 发 \`/讨论 3轮 话题\`，我们俩会轮流发言`] : []),
+        ? `- \`/讨论 3轮 话题\`（群里）让我和 ${DISCUSS_PEER_NAMES} 围绕话题轮流发言，最后我来总结；同时 @ 几位就只请这几位，/stop 可以随时结束`
+        : `- 群里 @${DISCUSS_PEER_NAMES} 发 \`/讨论 3轮 话题\`，我们会轮流发言`] : []),
     ].join('\n'), id);
   }
 }
@@ -1349,7 +1350,23 @@ async function handleEventLine(line) {
 // 而是在本机通过共享文件夹交接：每场讨论一个 JSON 记录，next 字段写着轮到谁。
 // 每个桥接每隔几秒扫一次，轮到自己就让自己的 agent（只聊不动手）生成发言，用自己的机器人身份发到群里，
 // 再把发言追加进记录、把 next 交给对方。主持方负责建记录、先发言、最后总结，以及发现对方没响应时收尾。
-const DISCUSS_ENABLED = !!(cfg.discussionDir && cfg.discussionPeer);
+// 讨论对手列表 [{ name, aliases }]：discussionPeers（多个）优先，否则用 discussionPeer + discussionPeerAliases。
+// 嘉宾一般只配主持方一个；主持方可以配多个嘉宾，三方及以上按"主持 → 嘉宾1 → 嘉宾2 …"轮流发言。
+function discussPeerList() {
+  const list = Array.isArray(cfg.discussionPeers) ? cfg.discussionPeers : [];
+  const peers = list.map((p) => (typeof p === 'string' ? { name: p, aliases: [] }
+    : p && p.name ? { name: String(p.name), aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [] } : null)).filter(Boolean);
+  if (peers.length) return peers;
+  return cfg.discussionPeer ? [{ name: cfg.discussionPeer, aliases: (cfg.discussionPeerAliases || []).map(String) }] : [];
+}
+const DISCUSS_PEERS = discussPeerList();
+const DISCUSS_PEER_NAMES = DISCUSS_PEERS.map((p) => p.name).join('、');
+const DISCUSS_ENABLED = !!(cfg.discussionDir && DISCUSS_PEERS.length);
+// 一场讨论的全部发言人，按发言顺序：主持方在前，然后是各位嘉宾（兼容只有 guest 字段的旧记录）
+function discussParticipants(d) {
+  const guests = Array.isArray(d.guests) && d.guests.length ? d.guests : [d.guest];
+  return [d.host, ...guests].filter(Boolean);
+}
 const DISCUSS_DIR = DISCUSS_ENABLED ? path.resolve(ROOT, cfg.discussionDir) : null;
 const DISCUSS_POLL_MS = 3000;
 const discussBusy = new Map(); // 讨论 id -> ctl（本机正在为它生成发言）
@@ -1374,12 +1391,13 @@ function updateDiscussion(id, fn) {
   return d;
 }
 
-// 消息里是否 @ 了对方机器人（按显示名匹配）
-function mentionsPeer(ev) {
-  const names = [cfg.discussionPeer, ...(cfg.discussionPeerAliases || [])].filter(Boolean).map((n) => String(n).toLowerCase());
-  return (ev.mentions || []).some((m) => m && m.id !== botOpenId && m.name
-    && names.some((n) => m.name.toLowerCase().includes(n)));
+// 消息里 @ 了哪些对方机器人（按 botName 和显示名别名匹配，不区分大小写、包含即可），返回它们的 botName
+function mentionedPeers(ev) {
+  const mentioned = (ev.mentions || []).filter((m) => m && m.id !== botOpenId && m.name).map((m) => m.name.toLowerCase());
+  return DISCUSS_PEERS.filter((p) => [p.name, ...p.aliases].filter(Boolean).map((n) => n.toLowerCase())
+    .some((n) => mentioned.some((m) => m.includes(n)))).map((p) => p.name);
 }
+function mentionsPeer(ev) { return mentionedPeers(ev).length > 0; }
 
 // 两种发起方式：
 //   1. 命令："/讨论 3轮 话题" 或 "/讨论 话题"
@@ -1561,7 +1579,7 @@ function splitDiscussionDoc(text) {
 async function startDiscussion(ev, cmd) {
   const target = replyTarget(ev);
   if (!cfg.discussionHost) {
-    log('INFO', `收到 /讨论，但本机器人不是主持方，忽略（由 ${cfg.discussionPeer} 主持）`);
+    log('INFO', `收到 /讨论，但本机器人不是主持方，忽略（由 ${DISCUSS_PEER_NAMES} 主持）`);
     return;
   }
   // 表情回执只由主持方负责（嘉宾在上面已经返回），保证原消息上只有一套表情。
@@ -1597,20 +1615,23 @@ async function startDiscussion(ev, cmd) {
       log('INFO', `讨论 ${ev.message_id} 附件已读完：正文 ${doc.body.length} 字，分 ${doc.chunks.length} 段`);
     }
     const quotedCtx = quoted ? `\n\n【发起消息引用的消息（${quoted.sender}）】\n${clip(quoted.content, 1500)}` : '';
+    // 嘉宾：消息里 @ 了哪几位就请哪几位；一位都没 @（比如只用 /讨论 命令）就请全部
+    const named = mentionedPeers(ev);
+    const guests = named.length ? named : DISCUSS_PEERS.map((p) => p.name);
     const d = {
       id: ev.message_id, chatId: ev.chat_id, rootMessageId: ev.message_id,
-      topic: cmd.topic, rounds: cmd.rounds, host: cfg.botName, guest: cfg.discussionPeer,
+      topic: cmd.topic, rounds: cmd.rounds, host: cfg.botName, guest: guests.join('、'), guests,
       context: (ctx.text || '') + quotedCtx, doc, turns: [], next: cfg.botName, status: 'running', createdAt: Date.now(),
       ack: true, ackRid,
     };
     writeDiscussion(d);
     created = true;
-    log('INFO', `开始讨论 ${d.id}：${preview(d.topic)}（${d.rounds} 轮，${d.host} vs ${d.guest}）`);
+    log('INFO', `开始讨论 ${d.id}：${preview(d.topic)}（${d.rounds} 轮，${discussParticipants(d).join(' / ')}）`);
     const ctxNote = !cfg.discussionContextMessages ? ''
       : ctx.text ? `\n已读取群里最近的聊天作为背景。`
         : ctx.error ? `\n（没能读取群聊记录作为背景：机器人需要开通"获取群组中所有消息"权限 im:message.group_msg。这次只按话题本身讨论。）` : '';
     const docNote = doc ? `\n已读完 ${attachments.filter((a) => a.path).length} 个附件，正文交给双方逐轮核对${doc.chunks.length > 1 ? `（分 ${doc.chunks.length} 段，每轮核对一段）` : ''}。` : '';
-    await sendReply(target, `🎙️ 讨论开始：**${d.topic}**\n${d.host} 和 ${d.guest} 各发言 ${d.rounds} 轮，最后由 ${d.host} 总结。${cfg.discussionInThread ? '发言都在这条消息的话题里，点开原消息的话题查看。' : ''}${ctxNote}${docNote}\n随时 @ 任意一方发 /stop 结束。`, `${d.id}-dstart`);
+    await sendReply(target, `🎙️ 讨论开始：**${d.topic}**\n${discussParticipants(d).join('、')} 依次各发言 ${d.rounds} 轮，最后由 ${d.host} 总结。${cfg.discussionInThread ? '发言都在这条消息的话题里，点开原消息的话题查看。' : ''}${ctxNote}${docNote}\n随时 @ 任意一方发 /stop 结束。`, `${d.id}-dstart`);
     if (doc) {
       const excerpt = [doc.points ? `**结构化要点**\n${doc.points}` : '', `**正文开头**\n${clip(doc.body, 1500)}`].filter(Boolean).join('\n\n');
       await sendReply(threadTarget, `📄 **文档摘录**\n\n${excerpt}`, `${d.id}-ddoc`).catch(() => {});
@@ -1668,7 +1689,7 @@ function discussDocSection(d, isSummary) {
     const full = isSummary ? doc.body : chunks[0];
     out.push(full);
   } else {
-    const round = Math.floor(d.turns.length / 2);
+    const round = Math.floor(d.turns.length / discussParticipants(d).length);
     const i = round % chunks.length;
     if (doc.points) out.push('### 全文结构化要点', '', doc.points, '');
     out.push(`### 本轮核对第 ${i + 1} / ${chunks.length} 段`, '', chunks[i]);
@@ -1680,7 +1701,8 @@ function discussDocSection(d, isSummary) {
 function discussPrompt(d, isSummary, toolsOk = false) {
   const me = cfg.botName;
   const doc = d.doc && d.doc.body ? d.doc : null;
-  const other = me === d.host ? d.guest : d.host;
+  const others = discussParticipants(d).filter((n) => n !== me);
+  const other = others.join('、');
   const myTurns = d.turns.filter((t) => t.speaker === me).length;
   const history = d.turns.length
     ? d.turns.map((t) => `【${t.speaker}】${t.text}`).join('\n\n')
@@ -1688,7 +1710,7 @@ function discussPrompt(d, isSummary, toolsOk = false) {
   const head = [
     '# 群聊讨论（这一条不是普通任务）',
     '',
-    `你是 ${me}，正在飞书群里和另一个 AI 助理 ${other} 公开讨论，用户在旁观。`,
+    `你是 ${me}，正在飞书群里和${others.length > 1 ? `另外 ${others.length} 位` : '另一个'} AI 助理 ${other} 公开讨论，用户在旁观。`,
     `话题：${d.topic}`,
     '',
     '规则：',
@@ -1714,14 +1736,14 @@ function discussPrompt(d, isSummary, toolsOk = false) {
     '',
   ];
   if (isSummary) {
-    head.push(`## 你的任务`, '', `讨论已经结束。请作为主持人做一个简短总结（250 字以内）：双方各自的核心观点、共识、分歧，以及给用户的一句建议。`);
+    head.push(`## 你的任务`, '', `讨论已经结束。请作为主持人做一个简短总结（250 字以内）：各方的核心观点、共识、分歧，以及给用户的一句建议。`);
     if (toolsOk) {
       head.push('', '如果话题要求生成 / 转化文档或给出修订意见：用 lark-cli 创建一份飞书云文档，写入完整结论和"修订对照表"（原文 | 问题 | 建议修改），并在总结末尾附上文档链接；文档内容不受 250 字限制。'
         + '话题没有这类要求时不要调用工具。你最终输出的文字仍会直接发到群里，只输出总结本身。');
     }
   } else {
     head.push('## 你的任务', '',
-      `现在是你的第 ${myTurns + 1} / ${d.rounds} 轮发言。${d.turns.length ? `回应 ${other} 上一轮的观点（可以反驳、补充或部分认同），并提出你自己的论点。` : '先亮明你的立场和主要理由。'}`,
+      `现在是你的第 ${myTurns + 1} / ${d.rounds} 轮发言。${d.turns.length ? `回应${others.length > 1 ? `其他几位（${other}）` : ` ${other} `}最近的观点（可以反驳、补充或部分认同），并提出你自己的论点。` : '先亮明你的立场和主要理由。'}`,
       '控制在 200 字以内，观点鲜明，不要重复之前说过的话。');
   }
   return head.join('\n');
@@ -1729,7 +1751,7 @@ function discussPrompt(d, isSummary, toolsOk = false) {
 
 async function takeDiscussionTurn(d) {
   const me = cfg.botName;
-  const isSummary = d.turns.length >= d.rounds * 2; // 双方都说完了：主持方做总结
+  const isSummary = d.turns.length >= d.rounds * discussParticipants(d).length; // 各方都说完了：主持方做总结
   const ctl = { child: null, stopped: false, steps: 0, lastStep: '' };
   discussBusy.set(d.id, ctl);
   const label = isSummary ? '📝 总结' : `第 ${d.turns.filter((t) => t.speaker === me).length + 1} 轮`;
@@ -1757,8 +1779,9 @@ async function takeDiscussionTurn(d) {
       if (x.status !== 'running') return false;
       x.turns.push({ speaker: me, text: res.text, at: Date.now(), summary: isSummary || undefined });
       if (isSummary) { x.status = 'done'; x.next = null; return; }
-      // 双方都说完 rounds 轮后，交回主持方做总结
-      x.next = x.turns.length >= x.rounds * 2 ? x.host : (me === x.host ? x.guest : x.host);
+      // 按"主持 → 嘉宾1 → 嘉宾2 …"轮流；各方都说完 rounds 轮后，交回主持方做总结
+      const order = discussParticipants(x);
+      x.next = x.turns.length >= x.rounds * order.length ? x.host : order[x.turns.length % order.length];
     });
   } catch (e) {
     log('ERROR', `讨论 ${d.id} 发言失败：`, e && e.stack || e);
@@ -2039,7 +2062,7 @@ async function check() {
   console.log(`白名单 open_id: ${cfg.allowedOpenId}`);
   const md = cfg.mailDigest;
   console.log(`邮件汇报     : ${md.enabled ? `每天 ${md.times.join(' / ')}（${md.timezone}），发给 ${md.userOpenId}，状态文件 ${MAIL_DIGEST_STATE_FILE}` : '未启用（config.json 里 mailDigest.enabled）'}`);
-  console.log(`群聊讨论     : ${DISCUSS_ENABLED ? `${cfg.discussionHost ? '主持方' : '嘉宾'}，对方=${cfg.discussionPeer}，共享目录=${DISCUSS_DIR}` : '未启用（discussionDir / discussionPeer 未填）'}`);
+  console.log(`群聊讨论     : ${DISCUSS_ENABLED ? `${cfg.discussionHost ? '主持方' : '嘉宾'}，对方=${DISCUSS_PEER_NAMES}，共享目录=${DISCUSS_DIR}` : '未启用（discussionDir / discussionPeer 未填）'}`);
   let ok = !!(lark && agentExe);
   if (lark) {
     const r = await runProcess(lark, ['auth', 'status'], { timeoutMs: 30000 });
@@ -2091,7 +2114,7 @@ if (process.argv.includes('--check')) {
   if (cfg.allowGroups) fetchBotInfo();
   startConsumer();
   if (DISCUSS_ENABLED) {
-    log('INFO', `讨论功能已启用：${cfg.discussionHost ? '主持方' : '嘉宾'}，对方=${cfg.discussionPeer}，共享目录=${DISCUSS_DIR}`);
+    log('INFO', `讨论功能已启用：${cfg.discussionHost ? '主持方' : '嘉宾'}，对方=${DISCUSS_PEER_NAMES}，共享目录=${DISCUSS_DIR}`);
     setInterval(pollDiscussions, DISCUSS_POLL_MS);
   }
   if (DIGEST_ENABLED) startMailDigest();
