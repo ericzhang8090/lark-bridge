@@ -1555,8 +1555,11 @@ async function preReadDiscussionDocs(topic, attachments) {
 
 // 把预读结果拆成正文和要点；正文过长时按章节切成若干段，每轮核对其中一段
 function splitDiscussionDoc(text) {
+  // 只认约定的三个小节标题结束一节；文档正文里自己的 "## 一、…" 之类标题不能当成小节结束
+  const SECTIONS = ['文档正文', '结构化要点', '读取说明'];
   const grab = (name) => {
-    const m = new RegExp(`(?:^|\\n)##\\s*${name}\\s*\\n([\\s\\S]*?)(?=\\n##\\s|$)`).exec(text);
+    const others = SECTIONS.filter((n) => n !== name).join('|');
+    const m = new RegExp(`(?:^|\\n)##\\s*${name}\\s*\\n([\\s\\S]*?)(?=\\n##\\s*(?:${others})\\s*(?:\\n|$)|$)`).exec(text);
     return m ? m[1].trim() : '';
   };
   const body = grab('文档正文') || text.trim();
@@ -1604,13 +1607,15 @@ async function startDiscussion(ev, cmd) {
     }
     let doc = null;
     if (attachments.length) {
-      await sendReply(threadTarget, `📄 先读一遍附件（${attachments.length} 个），读完再开始讨论…`, `${ev.message_id}-dread`).catch(() => {});
+      // 读附件（尤其 Word 要先导入）可能要一两分钟：提示发在群里而不是话题里，免得用户以为没反应
+      await sendReply(target, `📄 先读一遍附件（${attachments.length} 个，Word 需要先导入，可能要一两分钟），读完再开始讨论…`, `${ev.message_id}-dread`).catch(() => {});
       const pre = await preReadDiscussionDocs(cmd.topic, attachments);
       if (!pre.ok) {
         await abort(`⚠️ 附件读取失败，讨论没有开始：${pre.reason}\n${pre.advice}`, 'dreadfail');
         return;
       }
       doc = splitDiscussionDoc(pre.text);
+      doc.raw = pre.text; // 预读原文留底，方便排查
       doc.files = attachments.map((a) => ({ key: a.key, from: a.from, path: a.path || null, error: a.error || null }));
       log('INFO', `讨论 ${ev.message_id} 附件已读完：正文 ${doc.body.length} 字，分 ${doc.chunks.length} 段`);
     }
@@ -1688,6 +1693,7 @@ function discussDocSection(d, isSummary) {
   if (chunks.length <= 1 || isSummary) {
     const full = isSummary ? doc.body : chunks[0];
     out.push(full);
+    if (!isSummary && doc.points) out.push('', '### 结构化要点', '', doc.points);
   } else {
     const round = Math.floor(d.turns.length / discussParticipants(d).length);
     const i = round % chunks.length;
