@@ -1583,16 +1583,39 @@ async function startDiscussion(ev, cmd) {
   const target = replyTarget(ev);
   if (!cfg.discussionHost) {
     log('INFO', `收到 /讨论，但本机器人不是主持方，忽略（由 ${DISCUSS_PEER_NAMES} 主持）`);
+    // 同一条消息也 @ 了主持方，说明讨论会开：收到指令就先加自己的 OnIt，不等主持方读完附件。
+    // 讨论结束（或没开成）时由 guestDiscussionAck / 超时兜底换成完成或失败表情。
+    if (DISCUSS_ENABLED && mentionsPeer(ev) && !guestAcks[ev.message_id]) {
+      guestAcks[ev.message_id] = { pending: true, at: Date.now() };
+      saveGuestAcks();
+      const rid = await ackStart(ev).catch(() => null);
+      guestAcks[ev.message_id] = { rid, at: Date.now() };
+      saveGuestAcks();
+    }
     return;
   }
-  // 表情回执只由主持方负责（嘉宾在上面已经返回），保证原消息上只有一套表情。
-  // OnIt 的 reaction_id 写进讨论记录，讨论结束时由 pollDiscussions → finishDiscussionAck 换成完成/失败表情。
+  // 主持方：OnIt 的 reaction_id 写进讨论记录，讨论结束时由 pollDiscussions → finishDiscussionAck 换成完成/失败表情。
+  // 嘉宾各自加自己的表情（见上面和 guestDiscussionAck）。
   const ackRid = await ackStart(ev).catch((e) => { log('WARN', `讨论 ${ev.message_id} 添加表情失败：`, e && e.message || e); return null; });
   let created = false;
   const threadTarget = { replyTo: ev.message_id, inThread: !!cfg.discussionInThread };
-  // 讨论没开始就结束（没找到文件、附件读不到）：说明原因，换失败表情，不建讨论记录
+  const named = mentionedPeers(ev);
+  const invited = named.length ? named : DISCUSS_PEERS.map((p) => p.name);
+  // 讨论没开成：也写一条"出错"记录（主持方表情已在这里换掉），让已经加了 OnIt 的嘉宾看到后换成失败表情
+  const writeAbortRecord = (reason) => {
+    try {
+      fs.mkdirSync(DISCUSS_DIR, { recursive: true });
+      writeDiscussion({
+        id: ev.message_id, chatId: ev.chat_id, rootMessageId: ev.message_id, topic: cmd.topic, rounds: cmd.rounds,
+        host: cfg.botName, guest: invited.join('、'), guests: invited, turns: [], next: null,
+        status: 'error', error: preview(reason, 300), createdAt: Date.now(), ack: true, ackRid, ackFinal: 'fail',
+      });
+    } catch (e) { log('WARN', `写入讨论 ${ev.message_id} 的未开始记录失败：`, e && e.message || e); }
+  };
+  // 讨论没开始就结束（没找到文件、附件读不到）：说明原因，换失败表情
   const abort = async (msg, key) => {
     log('WARN', `讨论 ${ev.message_id} 没有开始：${preview(msg, 200)}`);
+    writeAbortRecord(msg);
     await sendReply(target, msg, `${ev.message_id}-${key}`).catch(() => {});
     await ackEnd(ev, ackRid, false).catch(() => {});
   };
@@ -1621,8 +1644,7 @@ async function startDiscussion(ev, cmd) {
     }
     const quotedCtx = quoted ? `\n\n【发起消息引用的消息（${quoted.sender}）】\n${clip(quoted.content, 1500)}` : '';
     // 嘉宾：消息里 @ 了哪几位就请哪几位；一位都没 @（比如只用 /讨论 命令）就请全部
-    const named = mentionedPeers(ev);
-    const guests = named.length ? named : DISCUSS_PEERS.map((p) => p.name);
+    const guests = invited;
     const d = {
       id: ev.message_id, chatId: ev.chat_id, rootMessageId: ev.message_id,
       topic: cmd.topic, rounds: cmd.rounds, host: cfg.botName, guest: guests.join('、'), guests,
@@ -1645,7 +1667,7 @@ async function startDiscussion(ev, cmd) {
     log('ERROR', `发起讨论 ${ev.message_id} 失败：`, e && e.stack || e);
     // 记录已建好：标成出错，由轮询负责换表情；记录没建成：这里直接换成失败表情
     if (created) updateDiscussion(ev.message_id, (x) => { if (x.status !== 'running') return false; x.status = 'error'; x.error = String(e && e.message || e); });
-    else await ackEnd(ev, ackRid, false).catch(() => {});
+    else { writeAbortRecord(String(e && e.message || e)); await ackEnd(ev, ackRid, false).catch(() => {}); }
     await sendReply(target, `⚠️ 发起讨论失败：${e && e.message || e}`, `${ev.message_id}-dstart-err`).catch(() => {});
   }
 }
@@ -1667,8 +1689,18 @@ function saveGuestAcks() {
   } catch (e) { log('WARN', '保存嘉宾表情状态失败：', e && e.message || e); }
 }
 async function guestDiscussionAck(d) {
-  if (!d.ack || d.host === cfg.botName || !discussParticipants(d).includes(cfg.botName)) return;
+  if (!d.ack || d.host === cfg.botName) return;
   const st = guestAcks[d.id];
+  if (!discussParticipants(d).includes(cfg.botName)) {
+    // 收到指令时加了 OnIt，但主持方没把本机器人请进来（比如显示名别名没配上）：把 OnIt 撤掉
+    if (st && !st.pending && !st.final) {
+      st.final = true;
+      saveGuestAcks();
+      await removeReaction(d.rootMessageId, st.rid).catch(() => {});
+      log('INFO', `讨论 ${d.id} 没有请本机器人参加，已撤掉 ${cfg.ackEmoji}`);
+    }
+    return;
+  }
   try {
     if (d.status === 'running') {
       if (st) return; // 已经加过（或正在加）
@@ -1842,6 +1874,19 @@ function pollDiscussions() {
   let names = [];
   try { names = fs.readdirSync(DISCUSS_DIR); } catch { return; }
   const now = Date.now();
+  // 嘉宾收到指令就加了 OnIt，但主持方一直没建讨论记录（主持方没在运行、没被 @ 到等）：超时后换成失败表情
+  if (!cfg.discussionHost) {
+    const limitMs = (Math.max(Number(cfg.claudeTimeoutMinutes) || 10, 1) + 5) * 60000;
+    for (const [id, st] of Object.entries(guestAcks)) {
+      if (!st || st.final || st.pending || now - (st.at || 0) < limitMs) continue;
+      if (fs.existsSync(discussFile(id))) continue;
+      st.final = true;
+      st.at = now;
+      saveGuestAcks();
+      log('WARN', `讨论 ${id}：主持方超时没有发起，嘉宾表情换成 ${cfg.failEmoji}`);
+      ackEnd({ message_id: id }, st.rid, false).catch(() => {});
+    }
+  }
   for (const name of names) {
     if (!/^d-.+\.json$/.test(name)) continue;
     const file = path.join(DISCUSS_DIR, name);
