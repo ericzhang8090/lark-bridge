@@ -1666,6 +1666,12 @@ async function startDiscussion(ev, cmd) {
   };
   try {
     fs.mkdirSync(DISCUSS_DIR, { recursive: true });
+    // 先确认被请的嘉宾都在：名字对不上或没在运行的话，轮到它时会一直等到超时，不如现在就说清楚
+    const missing = invited.filter((n) => !peerIsPresent(n));
+    if (missing.length) {
+      await abort(`⚠️ 讨论没有开始：${missing.join('、')} 没有响应。\n可能它没在运行，或者它配置里的名字（botName）和 ${cfg.botName} 的 discussionPeers 里写的不一致（现在找的是"${missing.join('"、"')}"）。`, 'dpeer');
+      return;
+    }
     const ctx = await fetchDiscussionContext(ev.chat_id, ev.message_id);
     const quoted = await fetchQuoted(ev).catch(() => null);
     const attachments = await collectDiscussionAttachments(ev, quoted, ctx.msgs);
@@ -1914,11 +1920,32 @@ async function takeDiscussionTurn(d) {
   }
 }
 
+// 在线登记：每个开了讨论功能的机器人定期在共享目录 presence/ 下写一个以自己 botName 命名的文件，
+// 主持方发起前据此确认嘉宾在运行、名字也对得上
+const PRESENCE_FRESH_MS = 2 * 60000;
+let lastPresenceAt = 0;
+function presenceFile(name) { return path.join(DISCUSS_DIR, 'presence', `${encodeURIComponent(name)}.json`); }
+function writePresence(now) {
+  if (now - lastPresenceAt < 30000) return;
+  lastPresenceAt = now;
+  try {
+    fs.mkdirSync(path.join(DISCUSS_DIR, 'presence'), { recursive: true });
+    const file = presenceFile(cfg.botName);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ botName: cfg.botName, host: !!cfg.discussionHost, pid: process.pid, at: now }), 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (e) { log('WARN', '写入讨论在线登记失败：', e && e.message || e); }
+}
+function peerIsPresent(name) {
+  try { return Date.now() - (JSON.parse(fs.readFileSync(presenceFile(name), 'utf8')).at || 0) < PRESENCE_FRESH_MS; } catch { return false; }
+}
+
 function pollDiscussions() {
   if (!DISCUSS_ENABLED || shuttingDown) return;
+  const now = Date.now();
+  writePresence(now);
   let names = [];
   try { names = fs.readdirSync(DISCUSS_DIR); } catch { return; }
-  const now = Date.now();
   // 嘉宾收到指令就加了 OnIt，但主持方一直没建讨论记录（主持方没在运行、没被 @ 到等）：超时后换成失败表情
   if (!cfg.discussionHost) {
     const limitMs = (Math.max(Number(cfg.claudeTimeoutMinutes) || 10, 1) + 5) * 60000;
