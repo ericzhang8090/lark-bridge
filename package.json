@@ -1,8 +1,8 @@
 {
   "name": "lark-cli-bridge",
-  "version": "2026.11.24-codex.1",
+  "version": "2026.11.30",
   "private": true,
-  "description": "Local Lark CLI bridge with independent Codex conversations",
+  "description": "Local Lark CLI bridge for Claude, Gemini, Antigravity and Codex agents",
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test",
