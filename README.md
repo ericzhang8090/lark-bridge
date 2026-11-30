@@ -1,6 +1,6 @@
 # 小八：飞书私人机器人桥接
 
-当前版本 `2026.11.30`（`node bridge.js --version`）。用 Codex 做 agent 时的配置、验证、打包和回退步骤见 [DEPLOY-CODEX.md](DEPLOY-CODEX.md)。桌面 Codex 与 Lark 机器人分别保存对话，无需记忆同步。
+当前版本 `2026.11.30.1`（`node bridge.js --version`）。用 Codex 做 agent 时的配置、验证、打包和回退步骤见 [DEPLOY-CODEX.md](DEPLOY-CODEX.md)。桌面 Codex 与 Lark 机器人分别保存对话，无需记忆同步。
 
 把飞书机器人收到的消息交给本机的 Claude Code 处理，Claude 用 lark-cli 完成任务后，再以机器人身份回复。
 

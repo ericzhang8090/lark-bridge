@@ -1,6 +1,6 @@
 {
   "name": "lark-cli-bridge",
-  "version": "2026.11.30",
+  "version": "2026.11.30.1",
   "private": true,
   "description": "Local Lark CLI bridge for Claude, Gemini, Antigravity and Codex agents",
   "engines": { "node": ">=22" },
