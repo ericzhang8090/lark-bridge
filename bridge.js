@@ -138,11 +138,16 @@ function systemPromptFile() {
   const src = promptSources();
   if (src.full) return src.full;
   const strip = (p) => fs.readFileSync(p, 'utf8').replace(/^﻿/, '').trim();
-  // 用独立飞书应用（larkProfile）时，告诉 agent 自己的 profile：让用户重新授权时给出的命令必须带上它，
-  // 否则 lark-cli auth login 会去授权默认 profile（别的机器人的应用）
-  const profileNote = cfg.larkProfile
-    ? `# 本机器人的飞书应用\n\n你用的飞书应用配置是 profile \`${cfg.larkProfile}\`（你执行的 lark-cli 已自动使用它）。需要用户重新授权时，给出的命令必须带上它，例如 \`lark-cli --profile ${cfg.larkProfile} auth login --domain all\`；不带 --profile 会授权到别的机器人的应用。`
-    : '';
+  // 告诉 agent 怎么让用户重新授权：同一台电脑上有几个机器人、各用各的飞书应用，
+  // 让用户自己拼 lark-cli auth login 很容易授权到别的机器人的应用。统一让用户双击本机器人文件夹里的 lark-auth.cmd。
+  const authCmd = path.join(ROOT, 'lark-auth.cmd');
+  const profileNote = [
+    '# 飞书用户授权过期时怎么让用户重新授权',
+    '',
+    `同一台电脑上有好几个机器人，各用各的飞书应用。你是"${cfg.botName}"${cfg.larkProfile ? `，用的飞书应用配置是 profile \`${cfg.larkProfile}\`（你执行的 lark-cli 已自动使用它）` : ''}。`,
+    `需要用户重新授权时，不要让用户自己输 lark-cli auth login 命令（容易授权到别的机器人），也不要自己发起授权链接；只告诉用户：在文件资源管理器里双击 \`${authCmd}\`，它只会给"${cfg.botName}"的飞书应用授权，授权页上的应用名要和你一致，窗口提示"授权成功"后再告诉你。`,
+    '不要在 Claude / Codex 等应用里的终端运行它：那里保存的授权，后台运行的机器人读不到。',
+  ].join('\n');
   const text = [strip(src.rules), src.persona ? strip(src.persona) : '', profileNote].filter(Boolean).join('\n\n') + '\n';
   const tmp = `${COMBINED_PROMPT_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, text, 'utf8');

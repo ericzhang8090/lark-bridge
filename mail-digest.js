@@ -182,7 +182,7 @@ function composeMessage({ startMs, endMs, tz, catchup, mails, summaries }) {
   return [title, ...lines, ...note].join('\n');
 }
 
-const AUTH_NOTICE = '邮件汇报失败：需要运行 `lark-cli auth login`';
+const AUTH_NOTICE = '邮件汇报失败：需要重新授权飞书（双击本机器人文件夹里的 lark-auth.cmd）';
 // lark-cli 报错里表示"用户身份不可用"的特征
 const AUTH_RE = /dpop|Keyset does not exist|auth login|need[s_ ]*(re)?login|not logged in|token[^\n]{0,40}(expired|invalid|revoked)|refresh[^\n]{0,20}expired|unauthori[sz]ed|no user (token|identity)|未登录|登录已过期|重新授权/i;
 

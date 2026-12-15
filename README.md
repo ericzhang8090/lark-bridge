@@ -73,9 +73,11 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # 允许运行 .ps1
 # 安装 Node.js
 npm i -g @larksuite/cli
 lark-cli config init          # 绑定机器人应用（App Secret 存入当前用户的钥匙串）
-lark-cli auth login           # 可选：让 Claude 能用 --as user 以你本人身份操作
+.\lark-auth.cmd               # 可选：给这个机器人授权你本人的飞书身份（双击也行），让它能用 --as user 以你本人身份操作
 irm https://claude.ai/install.ps1 | iex ; claude   # 安装 Claude Code 并登录
 ```
+> 💡 **一台电脑上有几个机器人时，一律用各自文件夹里的 `lark-auth.cmd` 授权**：它读本文件夹 config.json 的 `larkProfile`，只给这个机器人的飞书应用授权，开始前和结束后都显示机器人名字、应用 ID 和授权状态（`.\lark-auth.ps1 -StatusOnly` 只查状态）。`config.json` 里要写明 `larkProfile`（`lark-cli profile list` 可以看到每个 profile 对应的应用），默认 profile 也要写出名字。机器人需要你重新授权时，也只会让你双击这个文件。
+>
 > ⚠️ **`lark-cli auth login` 要在普通的 PowerShell 窗口里运行**（Win+R 输入 `powershell`），不要在 Claude 桌面应用、Codex 应用等 Microsoft Store 打包应用的内置终端里运行。新版 lark-cli 把用户登录密钥（DPoP）存在 TPM 里，打包应用里生成的密钥会被 Windows 隔离到该应用内部，桥接（以及其他程序）打不开，以用户身份的调用会报 `dpop_key_missing` / `Keyset does not exist`。在普通窗口生成的密钥则所有程序都能用。
 
 lark skills 文档放在 `%USERPROFILE%\.agents\skills`，可选，能让 Claude 更准确地使用 lark-cli。

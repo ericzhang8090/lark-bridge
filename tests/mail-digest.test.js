@@ -214,7 +214,7 @@ test('发送失败：state 不动，提醒用户；冷却后重试，覆盖的�
   assert.equal(h.state.last_report_at, '2026-11-25T18:21:00+08:00');
 });
 
-test('用户登录失效：私聊提醒运行 lark-cli auth login，state 不动；重新登录后下一次检查补报', async () => {
+test('用户登录失效：私聊提醒双击 lark-auth.cmd 重新授权，state 不动；重新登录后下一次检查补报', async () => {
   const start = { last_report_at: '2026-11-25T09:00:00+08:00', last_slot: '2026-11-25 09:00' };
   const h = harness({ state: start, mails: [mail('2026-11-25T12:00:00', 'A')] });
   h.authOk = false;
@@ -222,7 +222,7 @@ test('用户登录失效：私聊提醒运行 lark-cli auth login，state 不动
   assert.equal(r.status, 'auth-failed');
   assert.equal(h.fetchCalls.length, 0); // 没去读邮件，也没跑 agent
   assert.equal(h.sent.length, 1);
-  assert.equal(h.sent[0].split('\n')[0], '邮件汇报失败：需要运行 `lark-cli auth login`');
+  assert.equal(h.sent[0].split('\n')[0], '邮件汇报失败：需要重新授权飞书（双击本机器人文件夹里的 lark-auth.cmd）');
   assert.deepEqual(h.state, start);
   // 每次检查都会再试，但同一个时间点只提醒一次
   assert.equal((await h.at('2026-11-25T18:06:00')).status, 'auth-failed');
@@ -239,7 +239,7 @@ test('读邮件时报 dpop / Keyset 错误：也按登录失效处理', async ()
   h.fetchError = { detail: 'mail +triage 失败：dpop_key_missing: Keyset does not exist' };
   const r = await h.at('2026-11-25T18:01:00');
   assert.equal(r.status, 'auth-failed');
-  assert.match(h.sent[0], /^邮件汇报失败：需要运行 `lark-cli auth login`/);
+  assert.match(h.sent[0], /^邮件汇报失败：需要重新授权飞书/);
   assert.equal(h.state.last_slot, '2026-11-25 09:00');
 });
 
