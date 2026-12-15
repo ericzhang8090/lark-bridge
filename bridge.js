@@ -138,7 +138,12 @@ function systemPromptFile() {
   const src = promptSources();
   if (src.full) return src.full;
   const strip = (p) => fs.readFileSync(p, 'utf8').replace(/^﻿/, '').trim();
-  const text = [strip(src.rules), src.persona ? strip(src.persona) : ''].filter(Boolean).join('\n\n') + '\n';
+  // 用独立飞书应用（larkProfile）时，告诉 agent 自己的 profile：让用户重新授权时给出的命令必须带上它，
+  // 否则 lark-cli auth login 会去授权默认 profile（别的机器人的应用）
+  const profileNote = cfg.larkProfile
+    ? `# 本机器人的飞书应用\n\n你用的飞书应用配置是 profile \`${cfg.larkProfile}\`（你执行的 lark-cli 已自动使用它）。需要用户重新授权时，给出的命令必须带上它，例如 \`lark-cli --profile ${cfg.larkProfile} auth login --domain all\`；不带 --profile 会授权到别的机器人的应用。`
+    : '';
+  const text = [strip(src.rules), src.persona ? strip(src.persona) : '', profileNote].filter(Boolean).join('\n\n') + '\n';
   const tmp = `${COMBINED_PROMPT_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, text, 'utf8');
   fs.renameSync(tmp, COMBINED_PROMPT_FILE);
