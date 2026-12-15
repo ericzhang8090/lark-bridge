@@ -1302,8 +1302,9 @@ async function runTask(ev, c, ackRid, codexOptions) {
       return;
     }
     await finishProgress(res.ok ? `✅ 做完了（${summary()}），结果见下一条` : `❌ 出错了（${summary()}）`);
-    if (res.cost === null) {
-      // Gemini 不返回费用（token 数已在 gemini 结束日志里）
+    if (res.cost == null || !Number.isFinite(Number(res.cost))) {
+      // Gemini / Antigravity / Codex 不返回费用（token 数已在各自的结束日志里）；
+      // 出错时的返回值里可能干脆没有 cost 字段（undefined），也走这里，不能去调 toFixed
       log('INFO', `任务 ${id}${ev.quick ? `（/q ${cfg.quickModel}）` : ''} 用时 ${res.secs}s`);
       if (!ev.quick && res.sessionId && epoch === c.epoch) setSession(ev.chat_id, res.sessionId, 0);
     } else if (ev.quick) {
