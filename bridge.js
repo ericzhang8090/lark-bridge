@@ -772,7 +772,10 @@ async function runGemini(prompt, sessionId, ctl = {}, opts = {}) {
 // 实测（agy 1.5.14，Windows）：command(lark-cli) 这种前缀写法不生效，只能用 regex；
 // regex 匹配整行，所以要排除 ; | & $ ` < > ( ) 这些能拼接或嵌入其他命令的字符（引号里的除外，
 // 双引号里不允许 $ 和 `，因为 PowerShell 会在双引号里展开变量和子表达式）。
-const AGY_LARK_RULE = 'command(regex:lark-cli([.](cmd|exe|ps1))?( +(\'[^\'\\r\\n]*\'|"[^"$`\\r\\n]*"|[^\\s;|&$`<>()\'"]+))* *)';
+// 单引号参数可以跨行：PowerShell 单引号里的内容一律按原样处理（不展开、不执行），这样才能把多行
+// 文档正文直接放进 --content '...'（agy 不允许写文件，实测 allowNonWorkspaceAccess=false 也拦不住
+// 写到工作目录以外，所以不放开 write_file）。实测引号外换行再跟一条命令（如 'a\nb'\nwhoami）仍会被拒绝。
+const AGY_LARK_RULE = 'command(regex:lark-cli([.](cmd|exe|ps1))?( +(\'([^\']|\'\')*\'|"[^"$`\\r\\n]*"|[^\\s;|&$`<>()\'"]+))* *)';
 // 明确"拒绝"的操作会把错误告诉模型、让它接着做；落在"需要确认"的操作在无头模式下会直接结束整轮（前面的结果也丢了）。
 // 所以把明显不该执行的命令也写进 deny：不是以 lark-cli 开头的命令、以及引号外带拼接符号的 lark-cli 命令。
 const AGY_DENY_RULES = [
@@ -793,6 +796,12 @@ const AGY_RULES_NOTE = `
 # 命令格式限制（Antigravity）
 
 lark-cli 的参数里不要出现 ; | & $ \` < > ( ) 这些字符，否则整条命令会被拒绝。参数里需要这些字符时，用单引号把整个参数括起来，例如 --text '内容 (备注)'。不要用双引号包含 $ 或反引号。
+
+你不能写文件，也不能用管道或 @file。要写多行内容（建文档、写长消息）时，把全部内容直接放进一个单引号参数里，单引号参数可以跨行，例如：
+lark-cli docs +create --as user --doc-format markdown --title '标题' --content '# 标题
+第一段
+第二段'
+内容里本身有单引号时写成两个单引号 ''。整条命令一次最多放大约 8000 字：内容更长时，先用 docs +create 建文档并放入第一部分，再用 lark-cli docs +update --doc <文档链接> --command append --doc-format markdown --content '...' 分几次追加剩下的部分。
 `;
 
 function onAgyLine(line, ctl, acc) {
