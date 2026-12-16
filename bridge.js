@@ -2362,7 +2362,10 @@ async function keepUserTokenAlive() {
   if (!lark || keepAliveRunning || shuttingDown) return;
   keepAliveRunning = true;
   try {
-    const r = await runProcess(lark, ['auth', 'status', '--verify'], { timeoutMs: 60000 });
+    // --verify 会在令牌快过期时顺带刷新，但它输出的是刷新前的状态（如 needs_refresh），
+    // 所以刷新后再读一次状态来判断
+    await runProcess(lark, ['auth', 'status', '--verify'], { timeoutMs: 60000 });
+    const r = await runProcess(lark, ['auth', 'status'], { timeoutMs: 60000 });
     const j = parseJsonOutput(r.stdout) || {};
     const u = (j.identities && j.identities.user) || {};
     const ok = u.available === true && (u.status === 'ready' || u.tokenStatus === 'valid');
