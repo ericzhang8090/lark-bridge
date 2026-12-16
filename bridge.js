@@ -98,6 +98,7 @@ const DEFAULTS = {
   discussionDocMaxChars: 30000, // 讨论前读取的文档正文最多保留多少字
   discussionDocChunkChars: 6000, // 正文超过这么长就按章节切分，每轮核对其中一段
   discussionSummaryTools: true, // 总结这一步允许调用工具（比如按要求生成飞书云文档）
+  userTokenKeepAliveHours: 24, // 每隔多少小时用用户身份校验一次，顺带刷新授权，让 7 天的续期窗口一直往后顺延；0 = 不做
   // 定时汇报收件箱新邮件：{ enabled, times, timezone, notifyWhenEmpty, userOpenId, ... }，默认值见 mail-digest.js
   mailDigest: {},
 };
@@ -2348,6 +2349,49 @@ async function startBridge() {
     setInterval(pollDiscussions, DISCUSS_POLL_MS);
   }
   if (DIGEST_ENABLED) startMailDigest();
+  startUserTokenKeepAlive();
+}
+
+// ---------- 飞书用户授权保活 ----------
+// 用户身份的访问令牌约 2 小时、刷新令牌约 7 天；每次刷新会把 7 天的窗口往后顺延（实测）。
+// 所以定期用用户身份校验一次（会顺带刷新），授权就能一直有效，不用每周重新授权。
+// 刷新失败（已经过期、被撤销）时私聊提醒用户双击本机器人的 lark-auth.cmd，每天最多一次。
+let keepAliveRunning = false;
+async function keepUserTokenAlive() {
+  const lark = resolveLark();
+  if (!lark || keepAliveRunning || shuttingDown) return;
+  keepAliveRunning = true;
+  try {
+    const r = await runProcess(lark, ['auth', 'status', '--verify'], { timeoutMs: 60000 });
+    const j = parseJsonOutput(r.stdout) || {};
+    const u = (j.identities && j.identities.user) || {};
+    const ok = u.available === true && (u.status === 'ready' || u.tokenStatus === 'valid');
+    if (ok) {
+      log('INFO', `飞书用户授权保活：有效，自动续期到 ${u.refreshExpiresAt || '未知'}`);
+      if (state.userAuthAlertAt) { delete state.userAuthAlertAt; saveState(); }
+      return;
+    }
+    log('WARN', `飞书用户授权保活：不可用（${u.status || u.tokenStatus || 'unknown'}）${preview(u.message || r.stderr || '', 200)}`);
+    const last = Number(state.userAuthAlertAt) || 0;
+    if (Date.now() - last < 24 * 3600000) return;
+    state.userAuthAlertAt = Date.now();
+    saveState();
+    const authCmd = path.join(ROOT, 'lark-auth.cmd');
+    await sendReply({ userId: cfg.allowedOpenId },
+      `⚠️ ${cfg.botName} 的飞书用户授权已失效（${u.status || u.tokenStatus || '未知状态'}），以你身份建文档、读文档、邮件汇报等会失败。\n请在文件资源管理器里双击 \`${authCmd}\` 重新授权（只会授权${cfg.botName}自己的飞书应用）。`,
+      `user-auth-alert-${new Date().toISOString().slice(0, 10)}`).catch(() => {});
+  } catch (e) {
+    log('WARN', '飞书用户授权保活失败：', e && e.message || e);
+  } finally {
+    keepAliveRunning = false;
+  }
+}
+function startUserTokenKeepAlive() {
+  const hours = Number(cfg.userTokenKeepAliveHours);
+  if (!(hours > 0)) return;
+  setTimeout(keepUserTokenAlive, 2 * 60000); // 启动 2 分钟后先做一次（避开启动时的接口高峰）
+  setInterval(keepUserTokenAlive, Math.max(hours, 1) * 3600000);
+  log('INFO', `飞书用户授权保活：每 ${Math.max(hours, 1)} 小时刷新一次`);
 }
 
 if (process.argv.includes('--check')) {

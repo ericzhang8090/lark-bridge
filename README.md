@@ -76,6 +76,8 @@ lark-cli config init          # 绑定机器人应用（App Secret 存入当前�
 .\lark-auth.cmd               # 可选：给这个机器人授权你本人的飞书身份（双击也行），让它能用 --as user 以你本人身份操作
 irm https://claude.ai/install.ps1 | iex ; claude   # 安装 Claude Code 并登录
 ```
+> 🔁 **授权保活**：飞书用户授权的访问令牌约 2 小时、刷新令牌约 7 天，每次刷新都会把 7 天往后顺延。桥接每 `userTokenKeepAliveHours`（默认 24）小时用用户身份校验一次、顺带刷新，所以只要机器人在运行，授权就一直有效，不用每周重新授权；电脑关机超过 7 天、或授权被撤销时才需要重新授权，这时机器人会私聊提醒你双击它的 `lark-auth.cmd`（每天最多一次）。
+>
 > 💡 **一台电脑上有几个机器人时，一律用各自文件夹里的 `lark-auth.cmd` 授权**：它读本文件夹 config.json 的 `larkProfile`，只给这个机器人的飞书应用授权，开始前和结束后都显示机器人名字、应用 ID 和授权状态（`.\lark-auth.ps1 -StatusOnly` 只查状态）。`config.json` 里要写明 `larkProfile`（`lark-cli profile list` 可以看到每个 profile 对应的应用），默认 profile 也要写出名字。机器人需要你重新授权时，也只会让你双击这个文件。
 >
 > ⚠️ **`lark-cli auth login` 要在普通的 PowerShell 窗口里运行**（Win+R 输入 `powershell`），不要在 Claude 桌面应用、Codex 应用等 Microsoft Store 打包应用的内置终端里运行。新版 lark-cli 把用户登录密钥（DPoP）存在 TPM 里，打包应用里生成的密钥会被 Windows 隔离到该应用内部，桥接（以及其他程序）打不开，以用户身份的调用会报 `dpop_key_missing` / `Keyset does not exist`。在普通窗口生成的密钥则所有程序都能用。

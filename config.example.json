@@ -57,6 +57,7 @@
   "discussionDocMaxChars": 30000,
   "discussionDocChunkChars": 6000,
   "discussionSummaryTools": true,
+  "userTokenKeepAliveHours": 24,
 
   "mailDigest": {
     "enabled": false,
